@@ -1,0 +1,103 @@
+---
+# Play 1: Common OS configuration
+- name: Common OS configuration (SELinux off, firewalld off)
+  hosts: all
+  become: true
+  tasks:
+    - name: Disable SELinux immediately if setenforce exists
+      command: setenforce 0
+      register: setenforce_result
+      failed_when: false
+      changed_when: setenforce_result.rc == 0
+      when: ansible_facts['os_family'] in ['RedHat', 'Amazon']
+
+    - name: Ensure SELinux permanently disabled
+      lineinfile:
+        path: /etc/selinux/config
+        regexp: '^SELINUX='
+        line: 'SELINUX=disabled'
+        create: yes
+      when: ansible_facts['os_family'] in ['RedHat', 'Amazon']
+
+    - name: Stop and disable firewalld if present
+      service:
+        name: firewalld
+        state: stopped
+        enabled: false
+      register: fw_svc
+      failed_when: false
+      changed_when: fw_svc is changed
+
+    - name: Remove firewalld on Debian/Ubuntu
+      apt:
+        name: firewalld
+        state: absent
+        update_cache: yes
+      when: ansible_facts['os_family'] == 'Debian'
+
+# Play 2: Frontend
+- name: Frontend Nginx
+  hosts: frontend
+  become: true
+  tasks:
+    - name: Install Nginx on Amazon Linux
+      command: amazon-linux-extras install -y nginx1
+      args:
+        creates: /etc/nginx/nginx.conf
+      when: ansible_facts['os_family'] in ['Amazon', 'RedHat']
+
+    - name: Ensure Nginx package present (fallback)
+      package:
+        name: nginx
+        state: present
+      when: ansible_facts['os_family'] not in ['Amazon', 'RedHat']
+
+    - name: Deploy Nginx reverse proxy config
+      template:
+        src: templates/nginx-netdata-proxy.conf.j2
+        dest: /etc/nginx/conf.d/netdata.conf
+        mode: '0644'
+
+    - name: Test Nginx configuration
+      command: nginx -t
+
+    - name: Enable and restart Nginx
+      service:
+        name: nginx
+        state: restarted
+        enabled: true
+
+# Play 3: Backend
+- name: Backend Netdata
+  hosts: backend
+  become: true
+  vars:
+    netdata_service: netdata
+  tasks:
+    - name: Ensure APT cache is updated
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Install Netdata
+      apt:
+        name: netdata
+        state: present
+
+    - name: Ensure Netdata config directory exists
+      file:
+        path: /etc/netdata
+        state: directory
+        mode: '0755'
+
+    - name: Configure Netdata to listen on 0.0.0.0:19999
+      template:
+        src: templates/netdata.conf.j2
+        dest: /etc/netdata/netdata.conf
+        mode: '0644'
+
+    - name: Enable and restart Netdata
+      service:
+        name: "{{ netdata_service }}"
+        state: restarted
+        enabled: true

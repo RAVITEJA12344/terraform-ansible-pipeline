@@ -1,0 +1,2 @@
+# Common Ansible vars
+nginx_proxy_backend_port: 19999
